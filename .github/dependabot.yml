@@ -1,0 +1,27 @@
+# File: .github/dependabot.yml (Already in Cloud-Computing-MP/luxeretail-flashsale-microservices!)
+# IMPORTANT: If your current file has a /notification-service entry, DELETE that block - we only have 3 services!
+version: 2
+updates:
+  - package-ecosystem: "maven"
+    directory: "/product-service"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "maven"
+    directory: "/inventory-service"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "maven"
+    directory: "/order-service"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
