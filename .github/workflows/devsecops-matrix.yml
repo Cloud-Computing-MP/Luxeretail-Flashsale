@@ -1,0 +1,120 @@
+# File: .github/workflows/devsecops.yml  (MUST be inside .github/workflows/ — NOT gateway/workflow/!)
+# Unified Monorepo DevSecOps Pipeline for Cloud-Computing-MP/Luxeretail-Flashsale:
+#   1 GitHub Repo -> 1 Single SonarCloud Project (All 3 Services) -> 3 Trivy Gates -> 3 Dedicated ECR Repos!
+name: LuxeRetail DevSecOps CI/CD
+
+on:
+  push:
+    branches: [ "main", "chamindu-development", "*development*", "dev-*" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+# Explicit read-only GITHUB_TOKEN permissions -> 0 GitHub CodeQL Workflow Alerts!
+permissions:
+  contents: read
+
+jobs:
+  sonar-quality-gate:
+    name: Test & SonarCloud Quality Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Monorepo Source (Full Git History for SonarCloud)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17 (Eclipse Temurin + Maven Cache)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Configure Google Maven Central Mirror (Prevents HTTP 429 Rate Limits)
+        run: |
+          mkdir -p ~/.m2
+          cat << 'EOF' > ~/.m2/settings.xml
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Google Maven Central Mirror</name>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
+      - name: Run All 3 Service Tests, JaCoCo & Single SonarCloud Quality Gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -n "$SONAR_TOKEN" ]; then
+            mvn -B clean verify org.sonarsource.scanner.maven:sonar-maven-plugin:5.5.0.6356:sonar               -Dsonar.host.url=https://sonarcloud.io               -Dsonar.organization=${{ vars.SONAR_ORG || 'cloud-computing-mp' }}               -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'cloud-computing-mp_Luxeretail-Flashsale' }}               -Dsonar.qualitygate.wait=true
+          else
+            echo "SONAR_TOKEN not exposed (e.g., Dependabot PR) — running unit tests & JaCoCo..."
+            mvn -B clean verify
+          fi
+
+  docker-trivy-ecr:
+    name: Docker, Trivy & ECR (${{ matrix.service }})
+    needs: sonar-quality-gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - product-service
+          - inventory-service
+          - order-service
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Build Hardened Multi-Stage Docker Image (${{ matrix.service }})
+        run: |
+          docker build -t ${{ matrix.service }}:${{ github.sha }} ./${{ matrix.service }}
+
+      - name: Scan Image for CRITICAL & HIGH CVEs with Aqua Trivy (Shift-Left Gate)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: '${{ matrix.service }}:${{ github.sha }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Configure AWS Credentials (Push to main Only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to Amazon ECR Registry (Push to main Only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47
+
+      - name: Tag & Push ${{ matrix.service }} Image to Dedicated ECR Repo (luxeretail-${{ matrix.service }})
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPO: luxeretail-${{ matrix.service }}
+        run: |
+          docker tag ${{ matrix.service }}:${{ github.sha }} $ECR_REGISTRY/$ECR_REPO:${{ github.sha }}
+          docker tag ${{ matrix.service }}:${{ github.sha }} $ECR_REGISTRY/$ECR_REPO:latest
+          docker push $ECR_REGISTRY/$ECR_REPO:${{ github.sha }}
+          docker push $ECR_REGISTRY/$ECR_REPO:latest
