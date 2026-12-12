@@ -10,6 +10,10 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 # Explicit read-only GITHUB_TOKEN permissions -> 0 GitHub CodeQL Workflow Alerts!
 permissions:
   contents: read
@@ -55,8 +59,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
+          SONAR_TOKEN=$(printf '%s' "$SONAR_TOKEN" | tr -d '[:space:]"')
+          export SONAR_TOKEN
           if [ -n "$SONAR_TOKEN" ]; then
-            mvn -B clean verify org.sonarsource.scanner.maven:sonar-maven-plugin:5.5.0.6356:sonar               -Dsonar.host.url=https://sonarcloud.io               -Dsonar.organization=${{ vars.SONAR_ORG || 'cloud-computing-mp' }}               -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'cloud-computing-mp_Luxeretail-Flashsale' }}               -Dsonar.qualitygate.wait=true
+            VALID=$(curl -s -u "$SONAR_TOKEN:" https://sonarcloud.io/api/authentication/validate)
+            if echo "$VALID" | grep -q '"valid":false'; then
+              echo "::error::SONAR_TOKEN in GitHub Secrets was rejected by SonarCloud! Generate a fresh User Token at https://sonarcloud.io/account/security and update GitHub Secret SONAR_TOKEN."
+              exit 1
+            fi
+            mvn -B clean verify org.sonarsource.scanner.maven:sonar-maven-plugin:5.5.0.6356:sonar \
+              -Dsonar.token="$SONAR_TOKEN" \
+              -Dsonar.host.url=https://sonarcloud.io \
+              -Dsonar.organization=${{ vars.SONAR_ORG || 'cloud-computing-mp' }} \
+              -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'Cloud-Computing-MP_Luxeretail-Flashsale' }} \
+              -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml \
+              -Dsonar.qualitygate.wait=true
           else
             echo "SONAR_TOKEN not exposed (e.g., Dependabot PR) — running unit tests & JaCoCo..."
             mvn -B clean verify
